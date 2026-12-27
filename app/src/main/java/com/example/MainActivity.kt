@@ -47,6 +47,7 @@ import com.example.ui.components.DualWebViewController
 import com.example.ui.screens.BrowserChromeScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.FolderSetupScreen
+import com.example.ui.screens.MergerScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MCForgeTheme
 
@@ -75,6 +76,8 @@ private fun MCForgeRootApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val latestAdBlockEnabled by rememberUpdatedState(uiState.adBlockerEnabled)
 
+    val mergerState by viewModel.mergerCoordinator.state.collectAsStateWithLifecycle()
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
@@ -83,11 +86,30 @@ private fun MCForgeRootApp(
         }
     }
 
+    val multiPackPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val count = viewModel.mergerCoordinator.addPickedUris(uris)
+            if (count > 0) {
+                viewModel.emitSnackbar("Added $count pack${if (count == 1) "" else "s"} to Merger")
+            }
+        }
+    }
+
     val openFolderPicker: () -> Unit = {
         runCatching {
             folderPickerLauncher.launch(null)
         }.onFailure {
             viewModel.emitSnackbar("No folder picker available on this device.")
+        }
+    }
+
+    val openMultiPackPicker: () -> Unit = {
+        runCatching {
+            multiPackPickerLauncher.launch(arrayOf("*/*"))
+        }.onFailure {
+            viewModel.emitSnackbar("No file picker available on this device.")
         }
     }
 
@@ -159,7 +181,16 @@ private fun MCForgeRootApp(
     }
 
     // Hierarchical system Back navigation
-    BackHandler(enabled = uiState.currentScreen != AppScreen.BROWSER) {
+    BackHandler(enabled = uiState.currentScreen == AppScreen.MERGER) {
+        if (mergerState.stage == com.example.merger.MergerStage.PREFLIGHT_WIZARD ||
+            (mergerState.stage == com.example.merger.MergerStage.CONFIRM_NAME && !mergerState.isMerging)
+        ) {
+            viewModel.mergerCoordinator.navigateStepBack()
+        } else {
+            viewModel.exitMergerToHome()
+        }
+    }
+    BackHandler(enabled = uiState.currentScreen != AppScreen.BROWSER && uiState.currentScreen != AppScreen.MERGER) {
         viewModel.openScreen(AppScreen.BROWSER)
     }
     BackHandler(
@@ -186,6 +217,7 @@ private fun MCForgeRootApp(
                 webViewContainer = webViewController.container,
                 onSelectSite = { viewModel.selectSite(it) },
                 onOpenDownloads = { viewModel.openScreen(AppScreen.DOWNLOADS) },
+                onOpenMerger = { viewModel.openMerger() },
                 onOpenSettings = { viewModel.openScreen(AppScreen.SETTINGS) },
                 onRefreshOrStop = {
                     if (uiState.activeTabState.isLoading) {
@@ -219,6 +251,7 @@ private fun MCForgeRootApp(
                     onDismissDelete = { viewModel.requestDeleteFile(null) },
                     onChangeFolder = openFolderPicker,
                     onSelectSection = { viewModel.selectDownloadSection(it) },
+                    onOpenMerger = { viewModel.openMerger() },
                 )
             }
 
@@ -243,6 +276,50 @@ private fun MCForgeRootApp(
                     onRequestClearCache = { viewModel.setClearCacheDialogVisible(true) },
                     onConfirmClearCache = { viewModel.confirmClearCache() },
                     onDismissClearCache = { viewModel.setClearCacheDialogVisible(false) },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = uiState.currentScreen == AppScreen.MERGER,
+                enter = slideInHorizontally(
+                    initialOffsetX = { it / 3 },
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                ) + fadeIn(),
+                exit = slideOutHorizontally(
+                    targetOffsetX = { it / 3 },
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                ) + fadeOut(),
+            ) {
+                MergerScreen(
+                    state = mergerState,
+                    savedDownloads = uiState.downloadedFiles,
+                    folderDisplayName = uiState.folderInfo?.displayName,
+                    onExitToHome = { viewModel.exitMergerToHome() },
+                    onPickFromStorage = openMultiPackPicker,
+                    onShowDownloadsPicker = { viewModel.mergerCoordinator.setSavedDownloadsPickerVisible(it) },
+                    onAddSavedDownloads = { files ->
+                        val added = viewModel.mergerCoordinator.addSavedDownloads(files)
+                        if (added > 0) {
+                            viewModel.emitSnackbar("Added $added pack${if (added == 1) "" else "s"} from Downloads")
+                        }
+                    },
+                    onRemovePack = { viewModel.mergerCoordinator.removePack(it) },
+                    onMovePack = { id, delta -> viewModel.mergerCoordinator.movePack(id, delta) },
+                    onStartScan = { viewModel.mergerCoordinator.startPreflightScan() },
+                    onToggleMakeCompatible = { viewModel.mergerCoordinator.setMakeCompatibleEnabled(it) },
+                    onTogglePlannedFix = { viewModel.mergerCoordinator.togglePlannedFix(it) },
+                    onSelectEngineVersion = { viewModel.mergerCoordinator.setTargetEngineVersion(it) },
+                    onSelectScriptResolution = { viewModel.mergerCoordinator.setScriptResolution(it) },
+                    onApplyBulkStrategy = { viewModel.mergerCoordinator.applyGlobalConflictAction(it) },
+                    onSetFileResolution = { id, res -> viewModel.mergerCoordinator.setFileConflictResolution(id, res) },
+                    onSetIdResolution = { id, res -> viewModel.mergerCoordinator.setIdConflictResolution(id, res) },
+                    onBackStep = { viewModel.mergerCoordinator.navigateStepBack() },
+                    onProceedConfirm = { viewModel.mergerCoordinator.proceedToConfirmName() },
+                    onOutputFileNameChange = { viewModel.mergerCoordinator.updateOutputFileName(it) },
+                    onConfirmAndMerge = { viewModel.executeMerge() },
+                    onOpenMinecraft = { viewModel.openMergedWithMinecraft(it) },
+                    onViewInDownloads = { viewModel.openScreen(AppScreen.DOWNLOADS) },
+                    onStartNewMerge = { viewModel.mergerCoordinator.startNewMerge() },
                 )
             }
         }

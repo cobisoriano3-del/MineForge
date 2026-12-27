@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOff
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -59,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
@@ -76,6 +79,7 @@ fun BrowserChromeScreen(
     webViewContainer: FrameLayout,
     onSelectSite: (SiteSource) -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenMerger: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefreshOrStop: () -> Unit,
     onRegrantFolder: () -> Unit,
@@ -105,124 +109,145 @@ fun BrowserChromeScreen(
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val iconPreview = if (LocalInspectionMode.current) {
-                        painterResource(R.drawable.img_mcforge_icon)
-                    } else {
-                        null
-                    }
-                    AsyncImage(
-                        model = R.drawable.img_mcforge_icon,
-                        contentDescription = "MCForge logo",
-                        placeholder = iconPreview,
-                        error = iconPreview,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp)),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                    )
-
-                    if (state.adBlockerEnabled || state.privateDnsInfo.state == PrivateDnsState.ACTIVE_ADGUARD) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = "Ad protection active",
-                            tint = if (state.privateDnsInfo.state == PrivateDnsState.ACTIVE_ADGUARD) {
-                                StatusEmerald
-                            } else {
-                                MaterialTheme.colorScheme.secondary
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    // Top Downloads action button with active/saved badge
-                    Box(contentAlignment = Alignment.Center) {
-                        Surface(
-                            onClick = onOpenDownloads,
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (state.runningDownloadsCount > 0) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("top_downloads_button"),
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val showDownloadsLabel = maxWidth >= 380.dp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = stringResource(R.string.action_downloads),
-                                    tint = if (state.runningDownloadsCount > 0) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            val iconPreview = if (LocalInspectionMode.current) {
+                                painterResource(R.drawable.img_mcforge_icon)
+                            } else {
+                                null
+                            }
+                            AsyncImage(
+                                model = R.drawable.img_mcforge_icon,
+                                contentDescription = "MCForge logo",
+                                placeholder = iconPreview,
+                                error = iconPreview,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+
+                            if (state.adBlockerEnabled || state.privateDnsInfo.state == PrivateDnsState.ACTIVE_ADGUARD) {
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (state.runningDownloadsCount > 0) {
-                                        "${state.runningDownloadsCount}"
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = "Ad protection active",
+                                    tint = if (state.privateDnsInfo.state == PrivateDnsState.ACTIVE_ADGUARD) {
+                                        StatusEmerald
                                     } else {
-                                        stringResource(R.string.action_downloads)
+                                        MaterialTheme.colorScheme.secondary
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (state.runningDownloadsCount > 0) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
+                                    modifier = Modifier.size(15.dp),
                                 )
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.width(2.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
 
-                    IconButton(
-                        onClick = onRefreshOrStop,
-                        modifier = Modifier.testTag("top_refresh_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (tabState.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                            contentDescription = if (tabState.isLoading) {
-                                stringResource(R.string.action_stop)
-                            } else {
-                                stringResource(R.string.action_refresh)
-                            },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
+                        // Top Downloads action button with active/saved badge
+                        Box(contentAlignment = Alignment.Center) {
+                            Surface(
+                                onClick = onOpenDownloads,
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (state.runningDownloadsCount > 0) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("top_downloads_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = if (showDownloadsLabel) 10.dp else 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = stringResource(R.string.action_downloads),
+                                        tint = if (state.runningDownloadsCount > 0) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    if (state.runningDownloadsCount > 0 || showDownloadsLabel) {
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = if (state.runningDownloadsCount > 0) {
+                                                "${state.runningDownloadsCount}"
+                                            } else {
+                                                stringResource(R.string.action_downloads)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (state.runningDownloadsCount > 0) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("top_settings_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = stringResource(R.string.action_settings),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        IconButton(
+                            onClick = onOpenMerger,
+                            modifier = Modifier.testTag("top_merger_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Layers,
+                                contentDescription = stringResource(R.string.action_merge),
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onRefreshOrStop,
+                            modifier = Modifier.testTag("top_refresh_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (tabState.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (tabState.isLoading) {
+                                    stringResource(R.string.action_stop)
+                                } else {
+                                    stringResource(R.string.action_refresh)
+                                },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("top_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(R.string.action_settings),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                 }
 

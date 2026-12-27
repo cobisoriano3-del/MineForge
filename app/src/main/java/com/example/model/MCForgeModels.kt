@@ -32,6 +32,7 @@ enum class AppScreen {
     BROWSER,
     DOWNLOADS,
     SETTINGS,
+    MERGER,
 }
 
 @Immutable

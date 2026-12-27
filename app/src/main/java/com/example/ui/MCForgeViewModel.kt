@@ -8,12 +8,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.PreferencesRepository
 import com.example.data.SafFolderRepository
+import com.example.merger.MergeReportUi
+import com.example.merger.MergerCoordinator
 import com.example.model.ActiveDownloadTask
 import com.example.model.AppScreen
 import com.example.model.DownloadSection
 import com.example.model.DownloadStatus
 import com.example.model.DownloadedFile
 import com.example.model.MCForgeUiState
+import com.example.model.PackType
 import com.example.model.SiteSource
 import com.example.model.TabWebState
 import com.example.network.DownloadEngine
@@ -43,6 +46,7 @@ class MCForgeViewModel(application: Application) : AndroidViewModel(application)
     private val preferencesRepository = PreferencesRepository(appContext)
     private val safRepository = SafFolderRepository(appContext)
     private val downloadEngine = DownloadEngine(appContext, safRepository)
+    val mergerCoordinator = MergerCoordinator(appContext, safRepository, viewModelScope)
 
     private val _uiState = MutableStateFlow(MCForgeUiState())
     val uiState: StateFlow<MCForgeUiState> = _uiState.asStateFlow()
@@ -192,11 +196,65 @@ class MCForgeViewModel(application: Application) : AndroidViewModel(application)
                 blockedRequestsCount = blockedCounter.get(),
             )
         }
-        if (screen == AppScreen.DOWNLOADS) {
+        if (screen == AppScreen.DOWNLOADS || screen == AppScreen.MERGER) {
             refreshDownloadedFiles()
         } else if (screen == AppScreen.SETTINGS) {
             onAppResumed()
         }
+    }
+
+    fun openMerger() {
+        openScreen(AppScreen.MERGER)
+    }
+
+    fun exitMergerToHome() {
+        mergerCoordinator.cancelAndReset()
+        openScreen(AppScreen.BROWSER)
+    }
+
+    fun executeMerge() {
+        val folder = _uiState.value.folderInfo
+        if (folder == null || !folder.isAccessible) {
+            emitSnackbar("Choose a valid download folder first.")
+            return
+        }
+        mergerCoordinator.executeMerge(
+            treeUriString = folder.uriString,
+            folderDisplayName = folder.displayName,
+            onSavedSuccess = { savedName ->
+                viewModelScope.launch {
+                    val newTotal = preferencesRepository.recordDownloadSaved(savedName, System.currentTimeMillis())
+                    _uiState.update {
+                        it.copy(
+                            totalDownloadsSaved = newTotal,
+                            lastSavedFileName = savedName,
+                        )
+                    }
+                    refreshDownloadedFiles()
+                    emitSnackbar("Saved $savedName to ${folder.displayName} / Addons")
+                }
+            },
+        )
+    }
+
+    fun openMergedWithMinecraft(report: MergeReportUi) {
+        val file = DownloadedFile(
+            uri = report.savedUri,
+            name = report.savedFileName,
+            extension = "mcaddon",
+            packType = PackType.MCADDON,
+            mimeType = "application/octet-stream",
+            sizeBytes = report.outputSizeBytes,
+            lastModifiedMs = System.currentTimeMillis(),
+            section = DownloadSection.ADDONS,
+            subfolderName = "Addons",
+        )
+        openWithMinecraft(file)
+    }
+
+    override fun onCleared() {
+        mergerCoordinator.destroy()
+        super.onCleared()
     }
 
     fun updateTabState(site: SiteSource, transform: (TabWebState) -> TabWebState) {

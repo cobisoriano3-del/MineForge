@@ -6,7 +6,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.DownloadClassifier
 import com.example.data.PreferencesRepository
 import com.example.data.SafFolderRepository
+import com.example.merger.MergerCoordinator
+import com.example.merger.MergerUiState
+import com.example.merger.SelectedPackItem
 import com.example.model.DownloadSection
+import com.example.model.PackType
 import com.example.model.SiteSource
 import com.example.network.AdBlockFilter
 import com.example.network.DownloadEngine
@@ -193,5 +197,153 @@ class MCForgeCoreTest {
             FormatUtils.resolveSearchOrUrl("http://mcpedl.com/test", SiteSource.MCPEDL),
         )
         assertEquals("1.5 MB", FormatUtils.formatBytes(1_572_864L))
+    }
+
+    @Test
+    fun mergerCoordinator_buildsCleanNamesAndParsesPreflightAndConfig() {
+        val packs = listOf(
+            SelectedPackItem(
+                id = "1",
+                uri = Uri.parse("content://test/a"),
+                name = "Dragon Knight.mcaddon",
+                extension = "mcaddon",
+                packType = PackType.MCADDON,
+                sizeBytes = 20L * 1024L * 1024L,
+            ),
+            SelectedPackItem(
+                id = "2",
+                uri = Uri.parse("content://test/b"),
+                name = "Magic Weapons.mcpack",
+                extension = "mcpack",
+                packType = PackType.MCPACK,
+                sizeBytes = 20L * 1024L * 1024L,
+            ),
+        )
+
+        val autoName = MergerCoordinator.buildAutoMergedFileName(packs)
+        assertTrue(autoName.contains("Dragon_Knight"))
+        assertTrue(autoName.contains("Magic_Weapons"))
+        assertEquals("My_Merged_Pack", MergerCoordinator.sanitizeOutputAddonBaseName("  My/Merged_Pack.mcaddon "))
+
+        // Combined ~40MB * 2.4x estimate = ~96MB > 80MB advisory
+        val initialState = MergerUiState(selectedPacks = packs)
+        assertTrue(initialState.exceedsMemoryAdvisory)
+        assertTrue(initialState.canStartScan)
+        assertTrue(initialState.makeCompatibleEnabled)
+
+        val preflightJson = """
+            {
+              "packs": [
+                {"packIndex":0,"detectedType":"Add-on (BP + RP)","subpackCount":2,"minEngineVersion":[1,20,80],"scriptDependencies":["@minecraft/server@1.9.0"]},
+                {"packIndex":1,"detectedType":"Behavior Pack","subpackCount":1,"minEngineVersion":[1,21,40],"scriptDependencies":["@minecraft/server@1.11.0"]}
+              ],
+              "totalCompressedBytes": 41943040,
+              "totalUncompressedBytes": 62914560,
+              "highestEngineVersion": [1, 21, 40],
+              "autoDedupedCount": 3,
+              "fileConflicts": [
+                {
+                  "conflictId": "RP::textures/items/sword.png",
+                  "scope": "RP",
+                  "relativePath": "textures/items/sword.png",
+                  "category": "texture",
+                  "candidates": [
+                    {"packIndex":0,"packName":"Dragon Knight.mcaddon","sizeBytes":512},
+                    {"packIndex":1,"packName":"Magic Weapons.mcpack","sizeBytes":768}
+                  ]
+                }
+              ],
+              "idConflicts": [
+                {
+                  "conflictId": "BP::item::demo:ruby_sword",
+                  "scope": "BP",
+                  "kind": "item",
+                  "identifier": "demo:ruby_sword",
+                  "candidates": [
+                    {"packIndex":0,"packName":"Dragon Knight.mcaddon","relPath":"items/ruby_sword.json"},
+                    {"packIndex":1,"packName":"Magic Weapons.mcpack","relPath":"items/ruby_sword.json"}
+                  ]
+                }
+              ],
+              "scriptAnalysis": {
+                "scriptPackCount": 2,
+                "hasMajorMismatch": false,
+                "hasMinorDifference": true,
+                "warnings": ["Minor version diff"],
+                "packs": []
+              },
+              "plannedFixes": [
+                {"id":"MANIFEST_UUID_LINK","category":"Manifest","title":"Regenerate UUID","description":"desc","affectedCount":2,"enabledByDefault":true},
+                {"id":"PLAYER_VANILLA_MERGE","category":"Vanilla","title":"Merge player.json","description":"desc","affectedCount":2,"enabledByDefault":true}
+              ],
+              "warnings": [],
+              "compatibleCount": 2,
+              "autoFixableCount": 2,
+              "needsChoiceCount": 2
+            }
+        """.trimIndent()
+
+        val parsed = MergerCoordinator.parsePreflightResult(preflightJson, packs)
+        assertEquals(listOf(1, 21, 40), parsed.report.highestEngineVersion)
+        assertEquals(3, parsed.report.autoDedupedCount)
+        assertEquals("PACK:0", parsed.report.fileConflicts.first().resolution)
+        assertEquals("AUTO_PREFIX", parsed.report.idConflicts.first().resolution)
+        assertEquals(2, parsed.report.plannedFixes.size)
+        assertEquals("Add-on (BP + RP)", parsed.updatedPacks[0].detectedRole)
+
+        val configEnabled = MergerCoordinator.buildExecuteConfigJson(
+            outputPackName = "MergedPack",
+            packCount = 2,
+            targetEngineVersion = parsed.report.highestEngineVersion,
+            makeCompatibleEnabled = true,
+            plannedFixes = parsed.report.plannedFixes,
+            fileConflicts = parsed.report.fileConflicts,
+            idConflicts = parsed.report.idConflicts,
+            scriptResolution = "ISOLATE_BARREL",
+        )
+        assertEquals(2, configEnabled.getJSONArray("enabledFixIds").length())
+        assertEquals("AUTO_PREFIX", configEnabled.getJSONObject("idResolutions").getString("BP::item::demo:ruby_sword"))
+
+        val configDisabled = MergerCoordinator.buildExecuteConfigJson(
+            outputPackName = "MergedPack",
+            packCount = 2,
+            targetEngineVersion = parsed.report.highestEngineVersion,
+            makeCompatibleEnabled = false,
+            plannedFixes = parsed.report.plannedFixes,
+            fileConflicts = parsed.report.fileConflicts,
+            idConflicts = parsed.report.idConflicts,
+            scriptResolution = "SKIP_SCRIPTS",
+        )
+        assertEquals(0, configDisabled.getJSONArray("enabledFixIds").length())
+
+        val mergeReport = MergerCoordinator.parseMergeReportJson(
+            rawJson = """
+                {
+                  "packsMerged": 2,
+                  "mergedJsonCount": 5,
+                  "deepMergedRegistries": ["texts/en_US.lang", "blocks.json"],
+                  "textureWinnersChosen": 1,
+                  "idWinnersChosen": 1,
+                  "renamedConflictsCount": 1,
+                  "skippedConflictsCount": 0,
+                  "autoDedupedCount": 3,
+                  "appliedAutoFixes": ["MANIFEST_UUID_LINK", "SCRIPT_ISOLATE_BARREL"],
+                  "warnings": [],
+                  "scriptBarrelGenerated": true,
+                  "hasBehaviorPack": true,
+                  "hasResourcePack": true,
+                  "writtenEntryCount": 18,
+                  "outputSizeBytes": 4096
+                }
+            """.trimIndent(),
+            savedUri = Uri.parse("content://test/merged.mcaddon"),
+            savedFileName = "MergedPack.mcaddon",
+            savedFolderLabel = "Downloads / Addons",
+        )
+        assertEquals(2, mergeReport.packsMerged)
+        assertEquals(5, mergeReport.mergedJsonCount)
+        assertTrue(mergeReport.scriptBarrelGenerated)
+        assertEquals(listOf("texts/en_US.lang", "blocks.json"), mergeReport.deepMergedRegistries)
+        assertEquals(4096L, mergeReport.outputSizeBytes)
     }
 }

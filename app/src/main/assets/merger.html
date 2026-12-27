@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>MCForge Offline Addon Merger</title>
+</head>
+<body>
+  <script src="jszip.min.js"></script>
+  <script src="merger_engine.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      var activeJobCancelled = false;
+
+      function base64ToUint8(b64) {
+        var bin = atob(b64);
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) {
+          arr[i] = bin.charCodeAt(i);
+        }
+        return arr;
+      }
+
+      function readPackViaBridgeChunks(sessionId, index, totalSize) {
+        var bridge = window.MCForgeMergerBridge;
+        if (!bridge || typeof bridge.readPackSliceBase64 !== "function") {
+          throw new Error("Bridge read fallback unavailable.");
+        }
+        var chunkSize = 512 * 1024;
+        var chunks = [];
+        var offset = 0;
+        var total = 0;
+        while (true) {
+          if (activeJobCancelled) throw new Error("Operation cancelled.");
+          var b64 = bridge.readPackSliceBase64(String(sessionId), Number(index), Number(offset), Number(chunkSize));
+          if (!b64 || b64.length === 0) break;
+          var part = base64ToUint8(b64);
+          b64 = null;
+          if (part.length === 0) break;
+          chunks.push(part);
+          total += part.length;
+          offset += part.length;
+          if (totalSize > 0 && offset >= totalSize) break;
+        }
+        var merged = new Uint8Array(total);
+        var cursor = 0;
+        for (var i = 0; i < chunks.length; i++) {
+          merged.set(chunks[i], cursor);
+          cursor += chunks[i].length;
+          chunks[i] = null;
+        }
+        return merged.buffer;
+      }
+
+      async function loadPackBuffer(sessionId, desc, index) {
+        if (activeJobCancelled) throw new Error("Operation cancelled.");
+        try {
+          var url = "https://mcforge-local.invalid/pack/" + encodeURIComponent(sessionId) + "/" + index;
+          var resp = await fetch(url, { cache: "no-store" });
+          if (!resp.ok) {
+            throw new Error("HTTP " + resp.status);
+          }
+          return await resp.arrayBuffer();
+        } catch (_fetchErr) {
+          return readPackViaBridgeChunks(sessionId, index, desc.sizeBytes || 0);
+        }
+      }
+
+      function notifyProgress(jobId, percent, message) {
+        var bridge = window.MCForgeMergerBridge;
+        if (bridge && typeof bridge.onProgress === "function") {
+          bridge.onProgress(String(jobId), Number(percent), String(message || ""));
+        }
+      }
+
+      window.mcforgeCancelJob = function () {
+        activeJobCancelled = true;
+      };
+
+      window.mcforgeStartPreflight = async function (payloadJson) {
+        activeJobCancelled = false;
+        var bridge = window.MCForgeMergerBridge;
+        var jobId = "";
+        try {
+          var payload = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
+          jobId = String(payload.jobId || "");
+          var sessionId = String(payload.sessionId || "");
+          var packs = Array.isArray(payload.packs) ? payload.packs : [];
+
+          var result = await window.MCForgeMergerEngine.analyzePacks(
+            packs,
+            function (desc, index) {
+              return loadPackBuffer(sessionId, desc, index);
+            },
+            function (pct, msg) {
+              notifyProgress(jobId, pct, msg);
+            }
+          );
+
+          if (activeJobCancelled) {
+            if (bridge && typeof bridge.onPreflightError === "function") {
+              bridge.onPreflightError(jobId, "Cancelled");
+            }
+            return;
+          }
+
+          if (bridge && typeof bridge.onPreflightComplete === "function") {
+            bridge.onPreflightComplete(jobId, JSON.stringify(result));
+          }
+        } catch (err) {
+          var errMsg = (err && err.message) ? err.message : "Pre-flight scan failed.";
+          if (bridge && typeof bridge.onPreflightError === "function") {
+            bridge.onPreflightError(jobId, errMsg);
+          }
+        }
+      };
+
+      window.mcforgeStartMerge = async function (payloadJson) {
+        activeJobCancelled = false;
+        var bridge = window.MCForgeMergerBridge;
+        var jobId = "";
+        try {
+          var payload = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
+          jobId = String(payload.jobId || "");
+          var sessionId = String(payload.sessionId || "");
+          var packs = Array.isArray(payload.packs) ? payload.packs : [];
+          var config = payload.config || {};
+
+          var report = await window.MCForgeMergerEngine.executeMerge(
+            packs,
+            function (desc, index) {
+              return loadPackBuffer(sessionId, desc, index);
+            },
+            config,
+            function (pct, msg) {
+              notifyProgress(jobId, pct, msg);
+            },
+            function (chunkBase64) {
+              if (activeJobCancelled) throw new Error("Cancelled");
+              if (bridge && typeof bridge.writeOutputChunkBase64 === "function") {
+                var ok = bridge.writeOutputChunkBase64(jobId, chunkBase64);
+                if (!ok) {
+                  throw new Error("Failed writing merged .mcaddon chunk to storage.");
+                }
+              }
+            }
+          );
+
+          if (activeJobCancelled) {
+            throw new Error("Cancelled");
+          }
+
+          if (bridge && typeof bridge.onMergeComplete === "function") {
+            bridge.onMergeComplete(jobId, JSON.stringify(report));
+          }
+        } catch (err) {
+          var errMsg = (err && err.message) ? err.message : "Merge failed.";
+          if (bridge && typeof bridge.onMergeError === "function") {
+            bridge.onMergeError(jobId, errMsg);
+          }
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

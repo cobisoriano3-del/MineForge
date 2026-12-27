@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.AlertDialog
@@ -90,6 +91,7 @@ fun DownloadsScreen(
     onDismissDelete: () -> Unit,
     onChangeFolder: () -> Unit,
     onSelectSection: (DownloadSection) -> Unit,
+    onOpenMerger: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visibleFiles = state.filteredDownloadedFiles
@@ -145,6 +147,34 @@ fun DownloadsScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Surface(
+                    onClick = onOpenMerger,
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmethystContainer,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("downloads_merger_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = stringResource(R.string.action_merge),
+                            tint = AmethystBright,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_merge),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = onRefresh,
                     enabled = !state.isLoadingFiles,
@@ -651,11 +681,12 @@ private fun EmptyDownloadsState(
     }
 }
 
+@Composable
 private fun packBadgeColors(packType: PackType): Pair<Color, Color> = when (packType) {
     PackType.MCADDON -> AmethystContainer to AmethystBright
     PackType.MCPACK -> StatusCyanContainer to StatusCyan
     PackType.MCWORLD -> StatusEmeraldContainer to StatusEmerald
     PackType.MCTEMPLATE -> StatusEmeraldContainer to StatusEmerald
     PackType.ZIP, PackType.ARCHIVE -> StatusAmberContainer to StatusAmber
-    PackType.FILE -> Color(0xFF22222E) to Color(0xFFA1A1B5)
+    PackType.FILE -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
 }
