@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">MCForge</string>
+    <string name="brand_tagline">Bedrock Content Browser</string>
+    <string name="tab_mcpedl">MCPEDL</string>
+    <string name="tab_curseforge">CurseForge</string>
+    <string name="action_downloads">Downloads</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_back">Back</string>
+    <string name="action_forward">Forward</string>
+    <string name="action_home">Home</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_stop">Stop loading</string>
+    <string name="action_search">Search or enter URL</string>
+    <string name="action_choose_folder">Choose Download Folder</string>
+    <string name="action_change_folder">Change Download Folder</string>
+    <string name="action_open_minecraft">Minecraft</string>
+    <string name="action_open_files">Files / ZArchiver</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_clear_cache">Clear Cache &amp; WebView Data</string>
+    <string name="action_copy_dns">Copy DNS</string>
+    <string name="action_open_dns_settings">Open Private DNS Settings</string>
+    <string name="dns_hostname">dns.adguard-dns.com</string>
+    <string name="setup_title">One Folder For Every Pack</string>
+    <string name="setup_body">Pick or create a single folder anywhere on your device. Every .mcaddon, .mcpack, .mcworld, and .zip from both MCPEDL and CurseForge will save straight there.</string>
+    <string name="downloads_empty_title">Vault Is Empty</string>
+    <string name="downloads_empty_body">Download any addon, map, shader, or texture pack from MCPEDL or CurseForge and it will appear right here.</string>
+</resources>

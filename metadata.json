@@ -1,0 +1,6 @@
+{
+  "name": "MCForge",
+  "description": "Fast Obsidian-themed Minecraft Bedrock content browser embedding MCPEDL and CurseForge with one consistent SAF download folder and ad-free DNS support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
