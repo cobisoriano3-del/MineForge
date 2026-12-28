@@ -237,12 +237,118 @@ class MergerCoordinator(
         }
     }
 
+    fun enableAllAutoFixes() {
+        _state.update { current ->
+            val rep = current.preflightReport ?: return@update current
+            current.copy(
+                makeCompatibleEnabled = true,
+                scriptResolution = "ISOLATE_BARREL",
+                preflightReport = rep.copy(
+                    plannedFixes = rep.plannedFixes.map { it.copy(enabled = true) },
+                    idConflicts = rep.idConflicts.map { it.copy(resolution = "AUTO_PREFIX") },
+                ),
+                errorMessage = null,
+            )
+        }
+    }
+
     fun setTargetEngineVersion(version: List<Int>) {
         _state.update { it.copy(targetEngineVersion = version) }
     }
 
     fun setScriptResolution(resolution: String) {
         _state.update { it.copy(scriptResolution = resolution) }
+    }
+
+    fun togglePackOptionLayer(packId: String, option: PackOptionLayer) {
+        _state.update { current ->
+            val packIdx = current.selectedPacks.indexOfFirst { it.id == packId }
+            if (packIdx < 0) return@update current
+            val targetPack = current.selectedPacks[packIdx]
+            val baseKept = if (targetPack.keptOptions.isNotEmpty()) {
+                targetPack.keptOptions
+            } else {
+                targetPack.detectedOptions.toSet()
+            }
+            if (option in baseKept && baseKept.size <= 1) {
+                return@update current.copy(
+                    errorMessage = "Keep at least 1 option inside '${targetPack.name}', or edit packs in Step 1.",
+                )
+            }
+            val nextKept = if (option in baseKept) baseKept - option else baseKept + option
+            val nextPacks = current.selectedPacks.toMutableList().apply {
+                this[packIdx] = targetPack.copy(keptOptions = nextKept)
+            }
+            val hasAnyActiveScriptOpt =
+                PackOptionLayer.SCRIPT in nextKept || PackOptionLayer.PLAYER_ABILITY_SCRIPT in nextKept
+            val nextScriptRes = if (
+                !hasAnyActiveScriptOpt &&
+                current.scriptResolution == "KEEP_PACK:$packIdx"
+            ) {
+                "ISOLATE_BARREL"
+            } else {
+                current.scriptResolution
+            }
+            current.copy(
+                selectedPacks = nextPacks,
+                scriptResolution = nextScriptRes,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun applySmartLayerPreset(preset: SmartLayerPreset) {
+        _state.update { current ->
+            var nextScriptRes = current.scriptResolution
+            val nextPacks = current.selectedPacks.mapIndexed { idx, pack ->
+                if (pack.detectedOptions.isEmpty()) return@mapIndexed pack
+                val detected = pack.detectedOptions.toSet()
+                val modCore = setOf(
+                    PackOptionLayer.MOD_OBJECTS,
+                    PackOptionLayer.SCRIPT,
+                    PackOptionLayer.PLAYER_ABILITY_SCRIPT,
+                )
+                val visualLayers = setOf(
+                    PackOptionLayer.WORLD_TEXTURES,
+                    PackOptionLayer.TEXTURES,
+                    PackOptionLayer.ANIMATIONS,
+                    PackOptionLayer.USER_TEXTURE_INTERFACE,
+                    PackOptionLayer.SOUNDS,
+                    PackOptionLayer.PLAYER_ABILITY_SCRIPT,
+                )
+                val target = when (preset) {
+                    SmartLayerPreset.KEEP_ALL -> detected
+                    SmartLayerPreset.PURE_ADDONS -> detected.intersect(modCore)
+                    SmartLayerPreset.VISUALS_ONLY -> detected.intersect(visualLayers)
+                    SmartLayerPreset.SMART_SPLIT -> {
+                        val hasModContent = detected.any { it in modCore }
+                        val hasVanillaOverrides = detected.any {
+                            it == PackOptionLayer.WORLD_TEXTURES ||
+                                it == PackOptionLayer.TEXTURES ||
+                                it == PackOptionLayer.USER_TEXTURE_INTERFACE ||
+                                it == PackOptionLayer.SOUNDS
+                        }
+                        if (hasModContent && hasVanillaOverrides) {
+                            detected.intersect(modCore + PackOptionLayer.ANIMATIONS)
+                        } else {
+                            detected
+                        }
+                    }
+                }
+                val finalKept = target.ifEmpty { detected }
+                val hasActiveScript =
+                    PackOptionLayer.SCRIPT in finalKept || PackOptionLayer.PLAYER_ABILITY_SCRIPT in finalKept
+                if (!hasActiveScript && nextScriptRes == "KEEP_PACK:$idx") {
+                    nextScriptRes = "ISOLATE_BARREL"
+                }
+                pack.copy(keptOptions = finalKept)
+            }
+            current.copy(
+                selectedPacks = nextPacks,
+                scriptResolution = nextScriptRes,
+                errorMessage = null,
+            )
+        }
     }
 
     fun setFileConflictResolution(conflictId: String, resolution: String) {
@@ -288,6 +394,56 @@ class MergerCoordinator(
             }
             current.copy(preflightReport = rep.copy(fileConflicts = nextFiles, idConflicts = nextIds))
         }
+    }
+
+    fun applySmartPreset(preset: SmartMergePreset) {
+        _state.update { current ->
+            val rep = current.preflightReport ?: return@update current
+            val nextFixes = rep.plannedFixes.map { it.copy(enabled = true) }
+            val nextFiles = rep.fileConflicts.map { fc ->
+                val newRes = when (preset) {
+                    SmartMergePreset.AUTO_SAFE -> "PACK:${fc.candidates.firstOrNull()?.packIndex ?: 0}"
+                    SmartMergePreset.VISUALS_FIRST -> if (fc.isVisualTextureOrUi || fc.isSoundConflict || fc.isPlayerMovementConflict) {
+                        "PACK:${fc.candidates.firstOrNull()?.packIndex ?: 0}"
+                    } else {
+                        "KEEP_ALL_RENAMED"
+                    }
+                    SmartMergePreset.MODS_PROTECTED -> if (fc.isPlayerMovementConflict) {
+                        "PACK:${fc.candidates.firstOrNull()?.packIndex ?: 0}"
+                    } else {
+                        "KEEP_ALL_RENAMED"
+                    }
+                }
+                fc.copy(resolution = newRes)
+            }
+            val nextIds = rep.idConflicts.map { ic -> ic.copy(resolution = "AUTO_PREFIX") }
+            current.copy(
+                makeCompatibleEnabled = true,
+                scriptResolution = "ISOLATE_BARREL",
+                preflightReport = rep.copy(
+                    plannedFixes = nextFixes,
+                    fileConflicts = nextFiles,
+                    idConflicts = nextIds,
+                ),
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun applySmartPackOrder(order: List<Int>) {
+        val currentPacks = _state.value.selectedPacks
+        if (order.size != currentPacks.size) return
+        if (order.toSet().size != currentPacks.size) return
+        if (order.any { it !in currentPacks.indices }) return
+        val reordered = order.map { currentPacks[it] }
+        _state.update {
+            it.copy(
+                selectedPacks = reordered,
+                preflightReport = null,
+                errorMessage = null,
+            )
+        }
+        startPreflightScan()
     }
 
     fun proceedToConfirmName() {
@@ -360,6 +516,7 @@ class MergerCoordinator(
             fileConflicts = report.fileConflicts,
             idConflicts = report.idConflicts,
             scriptResolution = snapshot.scriptResolution,
+            selectedPacks = snapshot.selectedPacks,
         )
 
         activeJob = scope.launch {
@@ -529,6 +686,7 @@ class MergerCoordinator(
             fileConflicts: List<FileConflictUi>,
             idConflicts: List<IdConflictUi>,
             scriptResolution: String,
+            selectedPacks: List<SelectedPackItem> = emptyList(),
         ): JSONObject {
             val orderArr = JSONArray()
             for (i in 0 until packCount) orderArr.put(i)
@@ -550,6 +708,16 @@ class MergerCoordinator(
             val idResObj = JSONObject()
             idConflicts.forEach { idResObj.put(it.conflictId, it.resolution) }
 
+            val keptOptsObj = JSONObject()
+            selectedPacks.forEachIndexed { idx, p ->
+                val activeOpts = if (p.keptOptions.isNotEmpty()) p.keptOptions else p.detectedOptions.toSet()
+                if (activeOpts.isNotEmpty()) {
+                    val arr = JSONArray()
+                    activeOpts.forEach { arr.put(it.wireKey) }
+                    keptOptsObj.put(idx.toString(), arr)
+                }
+            }
+
             return JSONObject().apply {
                 put("outputPackName", outputPackName)
                 put("packOrder", orderArr)
@@ -558,6 +726,7 @@ class MergerCoordinator(
                 put("fileResolutions", fileResObj)
                 put("idResolutions", idResObj)
                 put("scriptResolution", scriptResolution)
+                put("packKeptOptions", keptOptsObj)
             }
         }
 
@@ -580,12 +749,30 @@ class MergerCoordinator(
                     }
                     val depsArr = summary.optJSONArray("scriptDependencies") ?: JSONArray()
                     val depsList = (0 until depsArr.length()).map { depsArr.optString(it) }.filter { it.isNotBlank() }
+                    val optsArr = summary.optJSONArray("detectedOptions") ?: JSONArray()
+                    val detectedOpts = (0 until optsArr.length())
+                        .mapNotNull { PackOptionLayer.fromWireKey(optsArr.optString(it)) }
+                        .distinct()
+                    val countsObj = summary.optJSONObject("layerCounts")
+                    val layerCountsMap = mutableMapOf<PackOptionLayer, Int>()
+                    if (countsObj != null) {
+                        val iter = countsObj.keys()
+                        while (iter.hasNext()) {
+                            val k = iter.next()
+                            val layer = PackOptionLayer.fromWireKey(k)
+                            val v = countsObj.optInt(k, 0)
+                            if (layer != null && v > 0) layerCountsMap[layer] = v
+                        }
+                    }
                     item.copy(
                         detectedRole = summary.optString("detectedType").takeIf { it.isNotBlank() },
                         minEngineVersion = engText,
                         iconDataUri = summary.optString("iconDataUri").takeIf { it.startsWith("data:image") },
                         subpackCount = summary.optInt("subpackCount", 0),
                         scriptDeps = depsList,
+                        detectedOptions = detectedOpts,
+                        keptOptions = detectedOpts.toSet(),
+                        layerCounts = layerCountsMap,
                     )
                 } else {
                     item
@@ -611,6 +798,7 @@ class MergerCoordinator(
                         packName = cObj.optString("packName", "Pack ${ci + 1}"),
                         sizeBytes = cObj.optLong("sizeBytes", 0L),
                         previewDataUri = cObj.optString("previewDataUri").takeIf { it.startsWith("data:image") },
+                        sourceLayer = cObj.optString("sourceLayer", ""),
                     )
                 }
                 val defaultRes = "PACK:${candidates.firstOrNull()?.packIndex ?: 0}"
@@ -622,6 +810,7 @@ class MergerCoordinator(
                         category = obj.optString("category", "definition"),
                         candidates = candidates,
                         resolution = defaultRes,
+                        sourceLayer = obj.optString("sourceLayer", ""),
                     ),
                 )
             }
@@ -666,6 +855,9 @@ class MergerCoordinator(
                     entryFile = sp.optString("entryFile").takeIf { it.isNotBlank() },
                     jsFileCount = sp.optInt("jsFileCount", 0),
                     dependencies = deps,
+                    scriptRole = sp.optString("scriptRole", "SCRIPT"),
+                    playerAbilityFileCount = sp.optInt("playerAbilityFileCount", 0),
+                    objectOnlyFileCount = sp.optInt("objectOnlyFileCount", 0),
                 )
             }
             val scriptWarningsArr = scriptObj.optJSONArray("warnings") ?: JSONArray()
@@ -687,7 +879,18 @@ class MergerCoordinator(
             val warnArr = root.optJSONArray("warnings") ?: JSONArray()
             val warnings = (0 until warnArr.length()).map { warnArr.optString(it) }.filter { it.isNotBlank() }
 
+            val recOrderArr = root.optJSONArray("recommendedPackOrder")
+            val recommendedOrder = if (recOrderArr != null && recOrderArr.length() == updatedPacks.size) {
+                (0 until recOrderArr.length()).map { recOrderArr.optInt(it, -1) }
+                    .takeIf { list -> list.all { it in updatedPacks.indices } && list.toSet().size == updatedPacks.size }
+            } else {
+                null
+            }
+            val insightsArr = root.optJSONArray("smartInsights") ?: JSONArray()
+            val smartInsights = (0 until insightsArr.length()).map { insightsArr.optString(it) }.filter { it.isNotBlank() }
+
             val report = PreflightReportUi(
+                bundleScenario = BundleScenario.fromWireKey(root.optString("bundleScenario", "MIXED_BUNDLE")),
                 totalCompressedBytes = root.optLong("totalCompressedBytes", 0L),
                 totalUncompressedBytes = root.optLong("totalUncompressedBytes", 0L),
                 highestEngineVersion = highestEng,
@@ -703,6 +906,10 @@ class MergerCoordinator(
                 compatibleCount = root.optInt("compatibleCount", updatedPacks.size),
                 autoFixableCount = root.optInt("autoFixableCount", plannedFixes.size),
                 needsChoiceCount = root.optInt("needsChoiceCount", 0),
+                compatibilityScore = root.optInt("compatibilityScore", 100).coerceIn(0, 100),
+                smartInsights = smartInsights,
+                recommendedPackOrder = recommendedOrder,
+                recommendedOrderReason = root.optString("recommendedOrderReason", ""),
             )
             return ParsedPreflightBundle(updatedPacks = updatedPacks, report = report)
         }
@@ -726,6 +933,7 @@ class MergerCoordinator(
                 mergedJsonCount = root.optInt("mergedJsonCount", 0),
                 deepMergedRegistries = strList("deepMergedRegistries"),
                 textureWinnersChosen = root.optInt("textureWinnersChosen", 0),
+                soundWinnersChosen = root.optInt("soundWinnersChosen", 0),
                 idWinnersChosen = root.optInt("idWinnersChosen", 0),
                 renamedConflictsCount = root.optInt("renamedConflictsCount", 0),
                 skippedConflictsCount = root.optInt("skippedConflictsCount", 0),
@@ -733,6 +941,16 @@ class MergerCoordinator(
                 appliedAutoFixes = strList("appliedAutoFixes"),
                 warnings = strList("warnings"),
                 scriptBarrelGenerated = root.optBoolean("scriptBarrelGenerated", false),
+                scriptIsolationMode = root.optString("scriptIsolationMode", "NONE"),
+                tickFunctionsMerged = root.optInt("tickFunctionsMerged", 0),
+                atlasIconsSeparated = root.optInt("atlasIconsSeparated", 0),
+                mcfunctionsPatched = root.optInt("mcfunctionsPatched", 0),
+                healedScriptDeps = strList("healedScriptDeps"),
+                legacyScriptsModernized = root.optInt("legacyScriptsModernized", 0),
+                recipesDeduplicated = root.optInt("recipesDeduplicated", 0),
+                soundDefsRepaired = root.optInt("soundDefsRepaired", 0),
+                uiDefsRepaired = root.optInt("uiDefsRepaired", 0),
+                jsoncSanitizedCount = root.optInt("jsoncSanitizedCount", 0),
                 hasBehaviorPack = root.optBoolean("hasBehaviorPack", false),
                 hasResourcePack = root.optBoolean("hasResourcePack", false),
                 writtenEntryCount = root.optInt("writtenEntryCount", 0),

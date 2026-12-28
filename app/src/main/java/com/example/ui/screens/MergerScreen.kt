@@ -73,10 +73,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.merger.ConflictAction
+import com.example.merger.SmartLayerPreset
+import com.example.merger.SmartMergePreset
 import com.example.merger.MergeReportUi
 import com.example.merger.MergerCoordinator
 import com.example.merger.MergerStage
 import com.example.merger.MergerUiState
+import com.example.merger.PackOptionLayer
 import com.example.merger.SelectedPackItem
 import com.example.model.DownloadedFile
 import com.example.ui.components.FormatUtils
@@ -103,9 +106,14 @@ fun MergerScreen(
     onStartScan: () -> Unit,
     onToggleMakeCompatible: (Boolean) -> Unit,
     onTogglePlannedFix: (String) -> Unit,
+    onEnableAllFixes: () -> Unit = {},
+    onTogglePackOption: (String, PackOptionLayer) -> Unit,
+    onApplySmartLayerPreset: (SmartLayerPreset) -> Unit = {},
     onSelectEngineVersion: (List<Int>) -> Unit,
     onSelectScriptResolution: (String) -> Unit,
     onApplyBulkStrategy: (ConflictAction) -> Unit,
+    onApplySmartPreset: (SmartMergePreset) -> Unit = {},
+    onApplySmartOrder: (List<Int>) -> Unit = {},
     onSetFileResolution: (String, String) -> Unit,
     onSetIdResolution: (String, String) -> Unit,
     onBackStep: () -> Unit,
@@ -246,9 +254,14 @@ fun MergerScreen(
                             report = report,
                             onToggleMakeCompatible = onToggleMakeCompatible,
                             onTogglePlannedFix = onTogglePlannedFix,
+                            onEnableAllFixes = onEnableAllFixes,
+                            onTogglePackOption = onTogglePackOption,
+                            onApplySmartLayerPreset = onApplySmartLayerPreset,
                             onSelectEngineVersion = onSelectEngineVersion,
                             onSelectScriptResolution = onSelectScriptResolution,
                             onApplyBulkStrategy = onApplyBulkStrategy,
+                            onApplySmartPreset = onApplySmartPreset,
+                            onApplySmartOrder = onApplySmartOrder,
                             onSetFileResolution = onSetFileResolution,
                             onSetIdResolution = onSetIdResolution,
                             onBackStep = onBackStep,
@@ -775,8 +788,15 @@ private fun ConfirmOutputStage(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            val activeFileCount = report.activeFileConflicts(state.selectedPacks).size
+                            val activeIdCount = report.activeIdConflicts(state.selectedPacks).size
                             Text(
-                                text = "• Target min_engine_version: ${MergerCoordinator.formatEngineVersion(state.targetEngineVersion)}",
+                                text = "• Mode: ${report.bundleScenario.headline}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                            Text(
+                                text = "• Target game version: ${MergerCoordinator.formatEngineVersion(state.targetEngineVersion)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -786,10 +806,21 @@ private fun ConfirmOutputStage(
                                 color = MaterialTheme.colorScheme.secondary,
                             )
                             Text(
-                                text = "• Conflict choices: ${report.fileConflicts.size} file(s), ${report.idConflicts.size} ID(s) configured",
+                                text = "• Resolved choices: $activeFileCount visual/sound/file(s), $activeIdCount mod ID(s)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            state.selectedPacks.forEachIndexed { idx, p ->
+                                if (p.detectedOptions.isNotEmpty()) {
+                                    val kept = if (p.keptOptions.isNotEmpty()) p.keptOptions else p.detectedOptions.toSet()
+                                    val keptText = p.detectedOptions.filter { it in kept }.joinToString { it.label }
+                                    Text(
+                                        text = "• #${idx + 1} ${p.name.take(20)}: Keeping $keptText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -948,7 +979,7 @@ private fun MergeReportStage(
                             Text("• Packs merged: ${report.packsMerged}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("• JSON files merged/processed: ${report.mergedJsonCount}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("• Auto-deduped identical files: ${report.autoDedupedCount}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("• Texture winners: ${report.textureWinnersChosen} • ID choices: ${report.idWinnersChosen}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("• Texture winners: ${report.textureWinnersChosen} • Sound winners: ${report.soundWinnersChosen} • ID choices: ${report.idWinnersChosen}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("• Renamed conflicts: ${report.renamedConflictsCount} • Skipped: ${report.skippedConflictsCount}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (report.deepMergedRegistries.isNotEmpty()) {
                                 Text(
@@ -957,9 +988,77 @@ private fun MergeReportStage(
                                     color = MaterialTheme.colorScheme.secondary,
                                 )
                             }
-                            if (report.scriptBarrelGenerated) {
+                            if (report.tickFunctionsMerged > 0) {
                                 Text(
-                                    text = "• Unified script entry barrel generated (scripts/mcforge_entry.js)",
+                                    text = "• Tick loops merged safely (tick.json): ${report.tickFunctionsMerged} entries",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.atlasIconsSeparated > 0) {
+                                Text(
+                                    text = "• Custom atlas icons auto-separated (BP ↔ RP): ${report.atlasIconsSeparated}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.mcfunctionsPatched > 0) {
+                                Text(
+                                    text = "• Command functions patched for renamed IDs: ${report.mcfunctionsPatched}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.healedScriptDeps.isNotEmpty()) {
+                                Text(
+                                    text = "• Missing script APIs auto-declared: ${report.healedScriptDeps.joinToString()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.legacyScriptsModernized > 0) {
+                                Text(
+                                    text = "• Legacy scripts modernized (imports/events): ${report.legacyScriptsModernized}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.recipesDeduplicated > 0) {
+                                Text(
+                                    text = "• Duplicate crafting recipe IDs separated: ${report.recipesDeduplicated}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.soundDefsRepaired > 0) {
+                                Text(
+                                    text = "• Silent sound_definitions paths repaired: ${report.soundDefsRepaired}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.uiDefsRepaired > 0) {
+                                Text(
+                                    text = "• UI definition entries synced/pruned: ${report.uiDefsRepaired}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.jsoncSanitizedCount > 0) {
+                                Text(
+                                    text = "• Commented JSONC files repaired: ${report.jsoncSanitizedCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusEmerald,
+                                )
+                            }
+                            if (report.scriptBarrelGenerated) {
+                                val modeLabel = if (report.scriptIsolationMode == "FAULT_TOLERANT_DYNAMIC") {
+                                    "Fault-tolerant isolated dynamic loader (scripts/mcforge_entry.js)"
+                                } else {
+                                    "Unified script entry barrel generated (scripts/mcforge_entry.js)"
+                                }
+                                Text(
+                                    text = "• $modeLabel",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = StatusEmerald,
                                 )

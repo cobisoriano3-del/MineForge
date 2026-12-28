@@ -438,15 +438,45 @@ class OfflineMergerBridge(
         @JavascriptInterface
         fun onMergeComplete(jobId: String, reportJson: String) {
             val job = mergeJobs.remove(jobId) ?: return
+            var ioFailure: Throwable? = null
             synchronized(writeLock) {
                 if (job.closed) return
                 job.closed = true
-                runCatching {
+                try {
                     job.bufferedOutput.flush()
-                    (job.rawOutputStream as? FileOutputStream)?.fd?.sync()
+                    try {
+                        (job.rawOutputStream as? FileOutputStream)?.fd?.sync()
+                    } catch (_: java.io.SyncFailedException) {
+                        // Some virtual SAF providers do not support fsync; flush/close still validate writes.
+                    }
+                } catch (t: Throwable) {
+                    ioFailure = t
                 }
-                runCatching { job.bufferedOutput.close() }
-                runCatching { job.rawOutputStream.close() }
+                try {
+                    job.bufferedOutput.close()
+                } catch (t: Throwable) {
+                    if (ioFailure == null) ioFailure = t
+                }
+                try {
+                    job.rawOutputStream.close()
+                } catch (t: Throwable) {
+                    if (ioFailure == null) ioFailure = t
+                }
+            }
+            val failure = ioFailure
+            if (failure != null) {
+                ioScope.launch {
+                    runCatching { safRepository.deleteDocument(job.targetDoc.uri) }
+                }
+                if (!job.deferred.isCompleted) {
+                    job.deferred.completeExceptionally(
+                        IllegalStateException(
+                            "Failed to finish writing merged archive: ${failure.message ?: failure.javaClass.simpleName}",
+                            failure,
+                        ),
+                    )
+                }
+                return
             }
             if (!job.deferred.isCompleted) {
                 job.deferred.complete(reportJson to job.targetDoc)

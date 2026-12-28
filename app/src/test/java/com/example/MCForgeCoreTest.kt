@@ -346,4 +346,290 @@ class MCForgeCoreTest {
         assertEquals(listOf("texts/en_US.lang", "blocks.json"), mergeReport.deepMergedRegistries)
         assertEquals(4096L, mergeReport.outputSizeBytes)
     }
+
+    @Test
+    fun mergerCoordinator_supportsLayerOptionsScenariosAndSoundReport() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SafFolderRepository(context)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.SupervisorJob())
+        val coordinator = MergerCoordinator(context, repo, scope)
+
+        val uriA = Uri.parse("content://test/mod_a.mcaddon")
+        val uriB = Uri.parse("content://test/tex_b.mcpack")
+        val packs = listOf(
+            SelectedPackItem(
+                id = "a",
+                uri = uriA,
+                name = "ModA.mcaddon",
+                extension = "mcaddon",
+                packType = PackType.MCADDON,
+                sizeBytes = 1024L,
+            ),
+            SelectedPackItem(
+                id = "b",
+                uri = uriB,
+                name = "TexB.mcpack",
+                extension = "mcpack",
+                packType = PackType.MCPACK,
+                sizeBytes = 1024L,
+            ),
+        )
+
+        val preflightJson = """
+            {
+              "bundleScenario": "TEXTURE_PLUS_MOD",
+              "packs": [
+                {
+                  "packIndex":0,
+                  "detectedType":"Add-on + Texture Mix",
+                  "detectedOptions":["MOD_OBJECTS","WORLD_TEXTURES","TEXTURES","ANIMATIONS","SCRIPT"],
+                  "subpackCount":2,
+                  "minEngineVersion":[1,21,60],
+                  "scriptDependencies":["@minecraft/server@1.11.0"]
+                },
+                {
+                  "packIndex":1,
+                  "detectedType":"Animations + Textures",
+                  "detectedOptions":["TEXTURES","ANIMATIONS","SOUNDS"],
+                  "subpackCount":1,
+                  "minEngineVersion":[1,21,0],
+                  "scriptDependencies":[]
+                }
+              ],
+              "totalCompressedBytes": 2048,
+              "totalUncompressedBytes": 4096,
+              "highestEngineVersion": [1, 21, 60],
+              "autoDedupedCount": 1,
+              "fileConflicts": [
+                {
+                  "conflictId": "RP::textures/items/diamond_sword.png",
+                  "scope": "RP",
+                  "relativePath": "textures/items/diamond_sword.png",
+                  "category": "texture",
+                  "sourceLayer": "TEXTURES",
+                  "candidates": [
+                    {"packIndex":0,"packName":"ModA.mcaddon","sizeBytes":256,"sourceLayer":"TEXTURES"},
+                    {"packIndex":1,"packName":"TexB.mcpack","sizeBytes":512,"sourceLayer":"TEXTURES"}
+                  ]
+                },
+                {
+                  "conflictId": "RP::sound_def::mob.cow.say",
+                  "scope": "RP",
+                  "relativePath": "Sound: mob.cow.say",
+                  "category": "sound_key",
+                  "sourceLayer": "SOUNDS",
+                  "candidates": [
+                    {"packIndex":0,"packName":"ModA.mcaddon","sizeBytes":64,"sourceLayer":"SOUNDS"},
+                    {"packIndex":1,"packName":"TexB.mcpack","sizeBytes":80,"sourceLayer":"SOUNDS"}
+                  ]
+                }
+              ],
+              "idConflicts": [],
+              "scriptAnalysis": {
+                "scriptPackCount": 1,
+                "hasMajorMismatch": false,
+                "hasMinorDifference": false,
+                "warnings": [],
+                "packs": [
+                  {"packIndex":0,"packName":"ModA.mcaddon","entryFile":"scripts/main.js","jsFileCount":1,"dependencies":[]}
+                ]
+              },
+              "plannedFixes": [],
+              "warnings": [],
+              "compatibleCount": 2,
+              "autoFixableCount": 1,
+              "needsChoiceCount": 2
+            }
+        """.trimIndent()
+
+        val parsed = MergerCoordinator.parsePreflightResult(preflightJson, packs)
+        assertEquals(com.example.merger.BundleScenario.TEXTURE_PLUS_MOD, parsed.report.bundleScenario)
+        assertEquals(
+            listOf(
+                com.example.merger.PackOptionLayer.MOD_OBJECTS,
+                com.example.merger.PackOptionLayer.WORLD_TEXTURES,
+                com.example.merger.PackOptionLayer.TEXTURES,
+                com.example.merger.PackOptionLayer.ANIMATIONS,
+                com.example.merger.PackOptionLayer.SCRIPT,
+            ),
+            parsed.updatedPacks[0].detectedOptions,
+        )
+        assertEquals(parsed.updatedPacks[0].detectedOptions.toSet(), parsed.updatedPacks[0].keptOptions)
+
+        // When Pack 1 unchecks SOUNDS, sound conflict disappears from activeFileConflicts
+        val pack1NoSound = parsed.updatedPacks[1].copy(
+            keptOptions = setOf(
+                com.example.merger.PackOptionLayer.TEXTURES,
+                com.example.merger.PackOptionLayer.ANIMATIONS,
+            ),
+        )
+        val filteredFiles = parsed.report.activeFileConflicts(listOf(parsed.updatedPacks[0], pack1NoSound))
+        assertEquals(1, filteredFiles.size)
+        assertEquals("RP::textures/items/diamond_sword.png", filteredFiles.first().conflictId)
+
+        // Unchecking SCRIPT hides pack from activeScriptPacks
+        val pack0NoScript = parsed.updatedPacks[0].copy(
+            keptOptions = setOf(com.example.merger.PackOptionLayer.MOD_OBJECTS),
+        )
+        assertTrue(parsed.report.activeScriptPacks(listOf(pack0NoScript, pack1NoSound)).isEmpty())
+
+        val cfg = MergerCoordinator.buildExecuteConfigJson(
+            outputPackName = "MergedCustom",
+            packCount = 2,
+            targetEngineVersion = listOf(1, 21, 60),
+            makeCompatibleEnabled = true,
+            plannedFixes = emptyList(),
+            fileConflicts = parsed.report.fileConflicts,
+            idConflicts = emptyList(),
+            scriptResolution = "ISOLATE_BARREL",
+            selectedPacks = listOf(pack0NoScript, pack1NoSound),
+        )
+        val packKept = cfg.getJSONObject("packKeptOptions")
+        assertEquals("[\"MOD_OBJECTS\"]", packKept.getJSONArray("0").toString())
+
+        val soundReport = MergerCoordinator.parseMergeReportJson(
+            rawJson = """
+                {
+                  "packsMerged": 2,
+                  "mergedJsonCount": 2,
+                  "deepMergedRegistries": ["item_catalog/crafting_item_catalog.json"],
+                  "textureWinnersChosen": 1,
+                  "soundWinnersChosen": 2,
+                  "idWinnersChosen": 0,
+                  "renamedConflictsCount": 0,
+                  "skippedConflictsCount": 0,
+                  "autoDedupedCount": 0,
+                  "appliedAutoFixes": ["CRAFTING_CATALOG_MERGE"],
+                  "warnings": [],
+                  "scriptBarrelGenerated": false,
+                  "hasBehaviorPack": true,
+                  "hasResourcePack": true,
+                  "writtenEntryCount": 10,
+                  "outputSizeBytes": 2048
+                }
+            """.trimIndent(),
+            savedUri = Uri.parse("content://test/out.mcaddon"),
+            savedFileName = "MergedCustom.mcaddon",
+            savedFolderLabel = "Downloads / Addons",
+        )
+        assertEquals(2, soundReport.soundWinnersChosen)
+        assertEquals(listOf("item_catalog/crafting_item_catalog.json"), soundReport.deepMergedRegistries)
+        coordinator.destroy()
+    }
+
+    @Test
+    fun mergerCoordinator_supportsPlayerAbilityScriptAndMovementSplit() {
+        assertEquals(
+            "Player Ability Movements (Script)",
+            com.example.merger.PackOptionLayer.PLAYER_ABILITY_SCRIPT.label,
+        )
+        assertEquals(
+            com.example.merger.PackOptionLayer.PLAYER_ABILITY_SCRIPT,
+            com.example.merger.PackOptionLayer.fromWireKey("PLAYER_ABILITY_SCRIPT"),
+        )
+
+        val packs = listOf(
+            SelectedPackItem(
+                id = "a",
+                uri = Uri.parse("content://test/actions.mcpack"),
+                name = "Actions.mcpack",
+                extension = "mcpack",
+                packType = PackType.MCPACK,
+                sizeBytes = 1024L,
+            ),
+            SelectedPackItem(
+                id = "b",
+                uri = Uri.parse("content://test/skills.mcaddon"),
+                name = "Skills.mcaddon",
+                extension = "mcaddon",
+                packType = PackType.MCADDON,
+                sizeBytes = 1024L,
+            ),
+        )
+
+        val preflightJson = """
+            {
+              "bundleScenario": "TEXTURE_PLUS_MOD",
+              "packs": [
+                {
+                  "packIndex":0,
+                  "detectedType":"Animation Pack",
+                  "detectedOptions":["ANIMATIONS"],
+                  "subpackCount":1,
+                  "minEngineVersion":[1,21,0],
+                  "scriptDependencies":[]
+                },
+                {
+                  "packIndex":1,
+                  "detectedType":"Add-on + Texture Mix",
+                  "detectedOptions":["MOD_OBJECTS","ANIMATIONS","PLAYER_ABILITY_SCRIPT","SCRIPT"],
+                  "subpackCount":2,
+                  "minEngineVersion":[1,21,40],
+                  "scriptDependencies":["@minecraft/server@1.11.0"]
+                }
+              ],
+              "totalCompressedBytes": 2048,
+              "totalUncompressedBytes": 4096,
+              "highestEngineVersion": [1, 21, 40],
+              "autoDedupedCount": 0,
+              "fileConflicts": [
+                {
+                  "conflictId": "RP::entity/player.entity.json",
+                  "scope": "RP",
+                  "relativePath": "entity/player.entity.json",
+                  "category": "vanilla_override",
+                  "sourceLayer": "ANIMATIONS",
+                  "candidates": [
+                    {"packIndex":0,"packName":"Actions.mcpack","sizeBytes":200,"sourceLayer":"ANIMATIONS"},
+                    {"packIndex":1,"packName":"Skills.mcaddon","sizeBytes":300,"sourceLayer":"ANIMATIONS"}
+                  ]
+                }
+              ],
+              "idConflicts": [],
+              "scriptAnalysis": {
+                "scriptPackCount": 1,
+                "hasMajorMismatch": false,
+                "hasMinorDifference": false,
+                "warnings": [],
+                "packs": [
+                  {
+                    "packIndex":1,
+                    "packName":"Skills.mcaddon",
+                    "entryFile":"scripts/main.js",
+                    "jsFileCount":2,
+                    "scriptRole":"MIXED_SCRIPTS",
+                    "playerAbilityFileCount":1,
+                    "objectOnlyFileCount":0,
+                    "dependencies":[]
+                  }
+                ]
+              },
+              "plannedFixes": [],
+              "warnings": [],
+              "compatibleCount": 2,
+              "autoFixableCount": 1,
+              "needsChoiceCount": 1
+            }
+        """.trimIndent()
+
+        val parsed = MergerCoordinator.parsePreflightResult(preflightJson, packs)
+        assertTrue(parsed.report.fileConflicts.first().isPlayerMovementConflict)
+        assertEquals("MIXED_SCRIPTS", parsed.report.scriptPacks.first().scriptRole)
+        assertEquals(1, parsed.report.scriptPacks.first().playerAbilityFileCount)
+
+        // Unchecking SCRIPT while keeping PLAYER_ABILITY_SCRIPT leaves the script pack active
+        val pack1AbilityOnly = parsed.updatedPacks[1].copy(
+            keptOptions = setOf(
+                com.example.merger.PackOptionLayer.MOD_OBJECTS,
+                com.example.merger.PackOptionLayer.PLAYER_ABILITY_SCRIPT,
+            ),
+        )
+        assertEquals(1, parsed.report.activeScriptPacks(listOf(parsed.updatedPacks[0], pack1AbilityOnly)).size)
+
+        // Unchecking BOTH SCRIPT and PLAYER_ABILITY_SCRIPT hides the mixed script pack
+        val pack1NoScripts = parsed.updatedPacks[1].copy(
+            keptOptions = setOf(com.example.merger.PackOptionLayer.MOD_OBJECTS),
+        )
+        assertTrue(parsed.report.activeScriptPacks(listOf(parsed.updatedPacks[0], pack1NoScripts)).isEmpty())
+    }
 }
